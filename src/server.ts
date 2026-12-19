@@ -1,37 +1,53 @@
-import { fastify } from "fastify";
-import { fastifyCors } from "@fastify/cors";
-import { validatorCompiler, serializerCompiler, type ZodTypeProvider, jsonSchemaTransform } from "fastify-type-provider-zod";
-import { fastifySwagger } from "@fastify/swagger";
-import { fastifySwaggerUi } from "@fastify/swagger-ui";
-import { routes } from "./routes";
+import { buildApp } from "./app.js"
+import { getEnv } from "./env.js"
 
-const app = fastify().withTypeProvider<ZodTypeProvider>()
+async function start(): Promise<void> {
+    let app: Awaited<ReturnType<typeof buildApp>> | undefined
+    let shuttingDown = false
 
-app.setValidatorCompiler(validatorCompiler)
-app.setSerializerCompiler(serializerCompiler)
-
-app.register(fastifyCors, { origin: '*' })
-
-app.register(fastifySwagger, {
-    openapi: {
-        info: {
-            title: 'Typed API',
-            version: '1.0.0'
+    const shutdown = async (signal: NodeJS.Signals) => {
+        if (shuttingDown) {
+            return
         }
-    },
-    transform: jsonSchemaTransform
-})
 
-app.register(fastifySwaggerUi, {
-    routePrefix: '/docs'
-})
+        shuttingDown = true
 
-app.register(routes)
+        if (!app) {
+            process.exit(0)
+        }
 
-app.get('/', () => {
-    return 'Hello World'
-})
+        app.log.info({ signal }, "Encerrando o servidor")
 
-app.listen({ port: 3333 }).then(() => {
-    console.log("HTTP server running!")
-})
+        try {
+            await app.close()
+            process.exit(0)
+        } catch (error) {
+            app.log.error(error)
+            process.exit(1)
+        }
+    }
+
+    process.on("SIGINT", () => {
+        void shutdown("SIGINT")
+    })
+    process.on("SIGTERM", () => {
+        void shutdown("SIGTERM")
+    })
+
+    try {
+        const env = getEnv()
+        app = await buildApp()
+        await app.listen({ port: env.PORT, host: env.HOST })
+        app.log.info(`Documentação disponível em http://localhost:${env.PORT}/docs`)
+    } catch (error) {
+        if (app) {
+            app.log.error(error)
+        } else {
+            console.error(error instanceof Error ? error.message : error)
+        }
+
+        process.exit(1)
+    }
+}
+
+void start()
